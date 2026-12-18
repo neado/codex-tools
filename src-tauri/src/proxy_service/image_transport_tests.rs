@@ -97,6 +97,7 @@ impl ImageMock {
                 .expect("local-only test client")
                 .into(),
             shared: Arc::new(tokio::sync::Mutex::new(ApiProxyRuntimeSnapshot::default())),
+            runtime_cache: Arc::new(RwLock::new(Default::default())),
             request_body_limit_bytes: DEFAULT_PROXY_REQUEST_BODY_LIMIT_BYTES,
         }
     }

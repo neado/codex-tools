@@ -1466,6 +1466,19 @@ fn is_tool_output(line: &str) -> bool {
     .is_some()
 }
 
+fn should_skip_cost_analytics_heavy_line(is_header: bool, line: &str) -> bool {
+    if is_header || line.len() <= 8192 {
+        return false;
+    }
+    let bytes = line.as_bytes();
+    memchr::memmem::find(bytes, b"token_count").is_none()
+        && memchr::memmem::find(bytes, b"token_usage_record").is_none()
+        && memchr::memmem::find(bytes, b"turn_context").is_none()
+        && memchr::memmem::find(bytes, b"user_message").is_none()
+        && memchr::memmem::find(bytes, br#""role":"user""#).is_none()
+        && memchr::memmem::find(bytes, br#""role": "user""#).is_none()
+}
+
 fn parse_cost_analytics_lines<R: BufRead + ?Sized>(
     reader: &mut R,
     state: &mut AnalyticsFileState,
@@ -1486,6 +1499,12 @@ fn parse_cost_analytics_lines<R: BufRead + ?Sized>(
             state.header_checked = true;
         }
         if state.parsed.responses.active() && is_tool_output(&line) {
+            continue;
+        }
+        if should_skip_cost_analytics_heavy_line(is_header, &line) {
+            if !state.parsed.responses.active() {
+                state.parsed.record_hashes.push(fast_record_hash(&line));
+            }
             continue;
         }
         let root = match serde_json::from_str::<Value>(&line) {

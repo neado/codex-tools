@@ -299,6 +299,7 @@ struct ProxyCandidate {
     updated_at: i64,
 }
 
+#[derive(Clone)]
 struct ProxyCandidateSelection {
     candidates: Vec<ProxyCandidate>,
     load_balance: ProxyLoadBalanceConfig,
@@ -475,6 +476,18 @@ impl ProxyLoadBalanceConfig {
     }
 }
 
+#[derive(Default)]
+struct ProxyRuntimeCache {
+    cooldowns: HashMap<String, i64>,
+    store_cache: Option<CachedAccountStore>,
+}
+
+struct CachedAccountStore {
+    modified: Option<std::time::SystemTime>,
+    len: u64,
+    selection: ProxyCandidateSelection,
+}
+
 #[derive(Clone)]
 struct ProxyContext {
     storage: ProxyStorageContext,
@@ -482,6 +495,7 @@ struct ProxyContext {
     upstream_base_url: String,
     client: upstream_http::UpstreamHttp,
     shared: Arc<tokio::sync::Mutex<ApiProxyRuntimeSnapshot>>,
+    runtime_cache: Arc<RwLock<ProxyRuntimeCache>>,
     request_body_limit_bytes: usize,
 }
 
@@ -1145,6 +1159,7 @@ async fn start_api_proxy_with_agy(
         upstream_base_url: resolve_codex_upstream_base_url(),
         client,
         shared: shared.clone(),
+        runtime_cache: Arc::new(RwLock::new(ProxyRuntimeCache::default())),
         request_body_limit_bytes: request_body_limit,
     });
 
@@ -4708,7 +4723,7 @@ async fn send_codex_request_over_candidates(
     if payload["model"].as_str().is_some_and(agy::routes) {
         return Err(invalid_request_response("Gemini models use the Responses API."));
     }
-    let selection = match load_proxy_candidate_selection(&context.storage).await {
+    let selection = match load_proxy_candidate_selection_cached(context).await {
         Ok(selection) => selection,
         Err(error) => {
             update_proxy_error(context, Some(error.clone())).await;
@@ -4730,14 +4745,21 @@ async fn send_codex_request_over_candidates(
         ));
     }
     let load_balance = selection.load_balance;
+    let now = now_unix_seconds();
+    let active_cooldowns = snapshot_active_cooldowns(context, now);
     let current_sequential_account_key = sequential_account_key_for_request(
         current_sequential_proxy_account_key(context, session_affinity_key).await,
         selection.persisted_sequential_account_key,
-    );
-    let candidates = order_proxy_candidates_for_request(
-        selection.candidates,
-        load_balance,
-        current_sequential_account_key.as_deref(),
+    )
+    .filter(|key| !active_cooldowns.contains_key(key));
+    let candidates = partition_candidates_by_cooldown(
+        order_proxy_candidates_for_request(
+            selection.candidates,
+            load_balance,
+            current_sequential_account_key.as_deref(),
+        ),
+        &active_cooldowns,
+        now,
     );
 
     let mut attempt_errors = Vec::new();
@@ -4763,6 +4785,7 @@ async fn send_codex_request_over_candidates(
             let status = upstream.status();
             log_proxy_response_route(route, status);
             if status.is_success() {
+                clear_account_cooldown(context, &candidate.account_key);
                 record_api_proxy_call_success(context, proxy_key, route, payload).await;
                 if matches!(load_balance.mode, ApiProxyLoadBalanceMode::Sequential) {
                     bind_sequential_session_proxy_account(
@@ -4826,6 +4849,7 @@ async fn send_codex_request_over_candidates(
                 }
                 match refresh_proxy_candidate_auth(&context.storage, &candidate).await {
                     Ok(refreshed_candidate) => {
+                        invalidate_proxy_store_cache(context);
                         candidate = refreshed_candidate;
                         did_refresh = true;
                         continue;
@@ -4839,6 +4863,15 @@ async fn send_codex_request_over_candidates(
             }
 
             if let Some(failure) = classify_retriable_failure(status, &upstream_body) {
+                let cooldown_secs =
+                    cooldown_seconds_for_failure(failure.category, &upstream_headers);
+                if cooldown_secs > 0 {
+                    record_account_cooldown(
+                        context,
+                        &candidate.account_key,
+                        now_unix_seconds().saturating_add(cooldown_secs),
+                    );
+                }
                 retriable_failures.push(failure);
                 break;
             }
@@ -5098,6 +5131,103 @@ async fn load_proxy_candidates(
     load_proxy_candidate_selection(storage)
         .await
         .map(|selection| selection.candidates)
+}
+
+async fn load_proxy_candidate_selection_cached(
+    context: &ProxyContext,
+) -> Result<ProxyCandidateSelection, String> {
+    let store_path = account_store_path_from_data_dir(&context.storage.data_dir);
+    if let Ok(meta) = fs::metadata(&store_path) {
+        let modified = meta.modified().ok();
+        let len = meta.len();
+        if let Ok(guard) = context.runtime_cache.read() {
+            if let Some(cached) = guard.store_cache.as_ref() {
+                if cached.modified == modified && cached.len == len {
+                    return Ok(cached.selection.clone());
+                }
+            }
+        }
+    }
+
+    let selection = load_proxy_candidate_selection(&context.storage).await?;
+    if let Ok(meta) = fs::metadata(&store_path) {
+        if let Ok(mut guard) = context.runtime_cache.write() {
+            guard.store_cache = Some(CachedAccountStore {
+                modified: meta.modified().ok(),
+                len: meta.len(),
+                selection: selection.clone(),
+            });
+        }
+    }
+    Ok(selection)
+}
+
+fn invalidate_proxy_store_cache(context: &ProxyContext) {
+    if let Ok(mut guard) = context.runtime_cache.write() {
+        guard.store_cache = None;
+    }
+}
+
+fn snapshot_active_cooldowns(context: &ProxyContext, now: i64) -> HashMap<String, i64> {
+    if let Ok(mut guard) = context.runtime_cache.write() {
+        guard.cooldowns.retain(|_, until| *until > now);
+        return guard.cooldowns.clone();
+    }
+    HashMap::new()
+}
+
+fn record_account_cooldown(context: &ProxyContext, account_key: &str, until: i64) {
+    if let Ok(mut guard) = context.runtime_cache.write() {
+        guard
+            .cooldowns
+            .entry(account_key.to_string())
+            .and_modify(|existing| *existing = (*existing).max(until))
+            .or_insert(until);
+    }
+}
+
+fn clear_account_cooldown(context: &ProxyContext, account_key: &str) {
+    if let Ok(mut guard) = context.runtime_cache.write() {
+        guard.cooldowns.remove(account_key);
+    }
+}
+
+fn cooldown_seconds_for_failure(category: RetryFailureCategory, headers: &HeaderMap) -> i64 {
+    let retry_after = headers
+        .get(axum::http::header::RETRY_AFTER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.trim().parse::<i64>().ok())
+        .filter(|secs| *secs > 0);
+
+    match category {
+        RetryFailureCategory::QuotaExceeded => retry_after.unwrap_or(900).clamp(60, 1800),
+        RetryFailureCategory::RateLimited => retry_after.unwrap_or(120).clamp(30, 600),
+        RetryFailureCategory::Authentication | RetryFailureCategory::Permission => 300,
+        RetryFailureCategory::UpstreamRejected => 30,
+        RetryFailureCategory::ModelRestricted => 0,
+    }
+}
+
+fn partition_candidates_by_cooldown(
+    candidates: Vec<ProxyCandidate>,
+    cooldowns: &HashMap<String, i64>,
+    now: i64,
+) -> Vec<ProxyCandidate> {
+    if cooldowns.is_empty() {
+        return candidates;
+    }
+
+    let mut ready = Vec::with_capacity(candidates.len());
+    let mut cooled: Vec<(i64, ProxyCandidate)> = Vec::new();
+    for candidate in candidates {
+        match cooldowns.get(&candidate.account_key).copied() {
+            Some(until) if until > now => cooled.push((until, candidate)),
+            _ => ready.push(candidate),
+        }
+    }
+    cooled.sort_by_key(|(until, _)| *until);
+    ready.extend(cooled.into_iter().map(|(_, candidate)| candidate));
+    ready
 }
 
 async fn load_proxy_candidate_selection(
@@ -9282,6 +9412,7 @@ mod tests {
     use super::candidate_upstream_url;
     use super::classify_retriable_failure;
     use super::clear_api_proxy_usage_stats_with_storage;
+    use super::cooldown_seconds_for_failure;
     use super::convert_anthropic_messages_request_to_codex;
     use super::convert_completed_response_to_anthropic_message;
     use super::convert_completed_response_to_chat_completion;
@@ -9314,6 +9445,7 @@ mod tests {
     use super::parse_http_proxy_config;
     use super::parse_json_request;
     use super::parse_proxy_request_body_limit_mib;
+    use super::partition_candidates_by_cooldown;
     use super::payload_for_candidate;
     use super::regenerate_api_proxy_key_with_runtime;
     use super::request_session_affinity_key;
@@ -9337,7 +9469,9 @@ mod tests {
     use super::ProxyCandidate;
     use super::ProxyContext;
     use super::ProxyLoadBalanceConfig;
+    use super::ProxyRuntimeCache;
     use super::ProxyStorageContext;
+    use super::RetryFailureCategory;
     use super::SseEvent;
     use super::API_PROXY_USAGE_DATABASE_FILE_NAME;
     use super::API_PROXY_USAGE_FILE_NAME;
@@ -9363,6 +9497,7 @@ mod tests {
     use axum::http::StatusCode;
     use serde_json::json;
     use serde_json::Value;
+    use std::collections::HashMap;
     use std::path::PathBuf;
     use std::sync::Arc;
     use std::sync::RwLock;
@@ -9771,6 +9906,7 @@ mod tests {
             upstream_base_url: "https://chatgpt.com/backend-api/codex".to_string(),
             client: reqwest::Client::new().into(),
             shared: Arc::new(tokio::sync::Mutex::new(ApiProxyRuntimeSnapshot::default())),
+            runtime_cache: Arc::new(RwLock::new(Default::default())),
             request_body_limit_bytes: DEFAULT_PROXY_REQUEST_BODY_LIMIT_BYTES,
         };
         let chatgpt = ProxyCandidate {
@@ -12752,6 +12888,42 @@ data: {"type":"response.completed","response":{"id":"resp_123","created_at":1,"m
         assert_eq!(
             resolve_proxy_request_body_limit_bytes_from_mib_value(Some("1")),
             1024 * 1024
+        );
+    }
+
+    #[test]
+    fn partitions_cooled_candidates_after_ready_and_orders_fallback_by_expiry() {
+        let now = 1_000;
+        let a = proxy_candidate("A", "a", None, None, false);
+        let b = proxy_candidate("B", "b", None, None, false);
+        let c = proxy_candidate("C", "c", None, None, false);
+        let mut cooldowns = HashMap::new();
+        cooldowns.insert("a".to_string(), now + 300);
+        cooldowns.insert("b".to_string(), now + 60);
+
+        let ordered = partition_candidates_by_cooldown(vec![a, b, c], &cooldowns, now);
+        let keys: Vec<_> = ordered.into_iter().map(|item| item.account_key).collect();
+        assert_eq!(keys, vec!["c", "b", "a"]);
+    }
+
+    #[test]
+    fn computes_bounded_cooldown_durations() {
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            axum::http::header::RETRY_AFTER,
+            HeaderValue::from_static("45"),
+        );
+        assert_eq!(
+            cooldown_seconds_for_failure(RetryFailureCategory::RateLimited, &headers),
+            45
+        );
+        assert_eq!(
+            cooldown_seconds_for_failure(RetryFailureCategory::QuotaExceeded, &HeaderMap::new()),
+            900
+        );
+        assert_eq!(
+            cooldown_seconds_for_failure(RetryFailureCategory::ModelRestricted, &HeaderMap::new()),
+            0
         );
     }
 }
