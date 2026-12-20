@@ -1,4 +1,4 @@
-.higApp .uiAccountRow { display: grid; grid-template-columns: minmax(180px, 1.4fr) minmax(100px, 1fr) minmax(100px, 1fr) 32px max-content; grid-template-areas: "identity five week proxy actions"; gap: 8px 14px; padding: 12px 12px; min-height: 68px; align-items: center; }
+.higApp .uiAccountRow { display: grid; grid-template-columns: minmax(170px, 1.4fr) minmax(96px, 1fr) minmax(96px, 1fr) 40px max-content; grid-template-areas: "identity five week proxy actions"; gap: 4px 12px; padding: 6px 10px; min-height: 46px; align-items: center; }
 .higApp .uiAccountRow .accountIdentityCell { grid-area: identity; min-width: 0; position: relative; }
 .higApp .uiAccountRow .accountUsageFive { grid-area: five; }
 .higApp .uiAccountRow .accountUsageWeek { grid-area: week; }
@@ -39,8 +39,13 @@
 .higApp .accountStateLine > .usageFreshnessBadge { flex-basis: 100%; }
 
 
-.higApp .uiAccountRow .accountIdentityText { padding-top: 0; gap: 4px; }
-.higApp .uiAccountRow .accountNameButton { min-height: 20px; }
+.higApp .uiAccountRow .accountIdentityText { padding-top: 0; gap: 2px; }
+.higApp .uiAccountRow .accountNameButton { min-height: 18px; font-size: 12.5px; line-height: 1.2; }
+.higApp .uiAccountRow .usageMeter { gap: 2px; }
+.higApp .uiAccountRow .usageBar { height: 4px; }
+.higApp .uiAccountRow .usageMeterHead span { font-size: 10px; }
+.higApp .uiAccountRow .usageMeterHead strong { font-size: 11.5px; }
+.higApp .uiAccountRow .usageMeterFoot span { font-size: 9.5px; }
 :root:lang(zh-CN) .higApp .uiAccountRow .accountStateLine > .statusText,
 .higApp .uiAccountRow .accountStateLine > .statusText { flex: 0 0 auto; }
 .higApp .uiAccountRow .accountStateLine > .statusText .statusDot { width: 6px; height: 6px; }

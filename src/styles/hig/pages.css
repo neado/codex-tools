@@ -1,4 +1,5 @@
 .higApp :is(.accountsPage, .analyticsPage, .proxyPage, .settingsPage, .claudeAccountsView) { padding-top: 24px; padding-bottom: 24px; }
+.higApp .accountsPage { padding-top: 14px; padding-bottom: 14px; }
 .higApp :is(.analyticsShell, .proxyShell, .settingsShell) { gap: 24px; padding-inline: 24px; }
 .higApp .claudeAccountsView { max-width: 1240px; padding-inline: 24px; }
 .higApp :is(.analyticsHeader, .settingsHeader, .proxyHeader) { background: transparent; border: 0; padding: 0; box-shadow: none; }
@@ -15,15 +16,15 @@
 .higApp .metaPill { min-height: 64px; border-radius: 9px; padding: 12px; }
 .higApp .metricCopy { align-items: flex-start; flex-direction: column; gap: 4px; }
 .higApp .metricIcon { background: transparent; }
-.higApp .accountToolbar { padding: 12px; gap: 8px; grid-template-columns: minmax(150px, 1fr) auto auto auto; }
-.higApp :is(.accountSearch, .accountFilterControl) { height: 32px; border-radius: 7px; }
+.higApp .accountToolbar { padding: 8px 10px; gap: 8px; grid-template-columns: minmax(150px, 1fr) auto auto auto; }
+.higApp :is(.accountSearch, .accountFilterControl) { height: 30px; border-radius: 7px; }
 .higApp .accountSearch { padding-inline: 10px; gap: 8px; }
 .higApp .accountSearch input { min-height: 0; font-size: 12px; padding: 0; }
-.higApp .accountRows { gap: 0; padding: 0 12px; }
-.higApp .accountRow { border: 0; border-bottom: 1px solid var(--line); border-radius: 0; padding-block: 12px; min-height: 76px; box-shadow: none; animation: none; }
+.higApp .accountRows { gap: 0; padding: 0 10px; }
+.higApp .accountRow { border: 0; border-bottom: 1px solid var(--line); border-radius: 0; padding-block: 6px; min-height: 46px; box-shadow: none; animation: none; }
 .higApp .accountRow.isSelected { background: var(--brand-soft); box-shadow: inset 3px 0 var(--brand); }
 .higApp .accountRow:last-child { border-bottom: 0; }
-.higApp :is(.accountIdentityText strong, .accountName, .accountLabel) { font-size: 13px; font-weight: 600; }
+.higApp :is(.accountIdentityText strong, .accountName, .accountLabel) { font-size: 12.5px; font-weight: 600; }
 .higApp .accountStatsCell { background: var(--bg-1); border-radius: 6px; }
 .higApp .accountDetailPanel { padding: 20px; }
 .higApp .proxyPage { --proxy-nested-card-radius: 8px; --proxy-nested-card-shadow: none; --proxy-nested-card-surface: var(--bg-1); }

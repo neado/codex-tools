@@ -123,7 +123,11 @@ export function ClassicAccountRow({
         text={text}
         locale={locale}
       />
-      <div className="accountProxyControl" onClick={event => event.stopPropagation()}>
+      <div
+        className="accountProxyControl"
+        title={copy.accountCard.apiProxyToggle}
+        onClick={event => event.stopPropagation()}
+      >
         <span>API</span>
         <Switch checked={account.apiProxyEnabled} disabled={authBusy}
           label={copy.accountCard.apiProxyToggle}
